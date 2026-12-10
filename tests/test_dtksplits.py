@@ -103,7 +103,9 @@ def test_a_program_with_two_sections_of_one_name_gets_unique_names(tmp_path):
 
 def test_hand_written_code_gets_a_function_hint(tmp_path):
     """Mario Kart Wii's copy routine has branch targets dtk takes for a function inside a function ("Overlapping
-    functions"): the first is declared to end where the second starts, and the analysis runs again."""
+    functions"): the first is declared to end where the second starts, and the analysis runs again. With no
+    splits.txt or symbols.txt yet, the section is named as dtk first names it, by its index (#316): when it's the
+    program's .text, dtk finds no section of that name and takes the one at the address, and writes it back as .text."""
     from decompnet.consoles.gc_wii.scratch import _overlap_hint
 
     (tmp_path / "config" / "RMCP01").mkdir(parents=True)
@@ -111,7 +113,7 @@ def test_hand_written_code_gets_a_function_hint(tmp_path):
             "    Overlapping functions 3:0x800E9D34-3:0x800E9DA0 -> 3:0x800E9D44\nninja: error")
     assert _overlap_hint(tmp_path, "RMCP01", tail) == "0x800E9D34"
     assert (tmp_path / "config" / "RMCP01" / "symbols.txt").read_text() == \
-        "fn_800E9D34 = .text:0x800E9D34; // type:function size:0x10\n"
+        "fn_800E9D34 = .text3:0x800E9D34; // type:function size:0x10\n"
     assert _overlap_hint(tmp_path, "RMCP01", tail) is None  # said once: no loop
     assert _overlap_hint(tmp_path, "RMCP01", "some other failure") is None
 
@@ -289,6 +291,28 @@ def test_overlap_hint_uses_renamed_section_when_program_has_multiple_text_sectio
     assert (config / "symbols.txt").read_text(encoding="utf-8").splitlines() == [
         "fn_80057900 = .text3:0x80057900; // type:function size:0x1A7C",
     ]
+
+
+def test_overlap_hint_before_splits_names_the_section_by_its_index(tmp_path):
+    """#316: on the first analysis there's no splits.txt, and dtk calls a code section .text<index> until its
+    analysis ends; only the section .init branches into is .text. Code in another section is declared in
+    .text<index>: a .text the symbols already use for other code would send dtk to that section ("Invalid address
+    ... within section .text")."""
+    from decompnet.consoles.gc_wii.scratch import _overlap_hint
+
+    gid = "GABC01"
+    config = tmp_path / "config" / gid
+    config.mkdir(parents=True)  # no splits.txt yet
+    (config / "symbols.txt").write_text("fn_80100000 = .text:0x80100000; // type:function size:0x20\n",
+                                        encoding="utf-8")
+
+    tail = ("Failed: While loading object 'main.dol'\n\nCaused by:\n"
+            "    Overlapping functions 3:0x80010000-3:0x80010100 -> 3:0x80010008\nninja: error")
+    assert _overlap_hint(tmp_path, gid, tail) == "0x80010000"
+    assert (config / "symbols.txt").read_text(encoding="utf-8").splitlines() == [
+        "fn_80100000 = .text:0x80100000; // type:function size:0x20",
+        "fn_80010000 = .text3:0x80010000; // type:function size:0x8"]
+    assert _overlap_hint(tmp_path, gid, tail) is None  # said once: no loop
 
 
 def test_declare_function_uses_renamed_section_from_splits(tmp_path, monkeypatch):
