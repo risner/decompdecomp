@@ -291,7 +291,7 @@ wheels = [
 
 [[package]]
 name = "decompnet"
-version = "1.0.11a2"
+version = "1.0.11a2.post316"
 source = { editable = "." }
 dependencies = [
     { name = "capstone" },
