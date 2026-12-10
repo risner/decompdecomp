@@ -587,9 +587,30 @@ def _splits_section(root: Path, game_id: str, index: int) -> str | None:
     return None
 
 
-def _section_name(root: Path, game_id: str, index: int) -> str:
-    """Resolve dtk's section `index` to its name in `splits.txt`, else `.text`."""
-    return _splits_section(root, game_id, index) or ".text"
+def _symbol_section(symbols: str, address: int) -> str | None:
+    """The section symbols.txt already gives the function at `address`, else the one of a function ending there."""
+    ending = None
+    for m in re.finditer(r"^\S+ = ([A-Za-z0-9.]+):0x([0-9A-Fa-f]{8});.*?size:0x([0-9A-Fa-f]+)", symbols, re.M):
+        start, size = int(m.group(2), 16), int(m.group(3), 16)
+        if m.group(1) == "ABS":
+            continue
+        if start == address:
+            return m.group(1)
+        if start + size == address and ending is None:
+            ending = m.group(1)
+    return ending
+
+
+def _section_name(root: Path, game_id: str, index: int, symbols: str = "", address: int | None = None) -> str:
+    """dtk's name for its section `index`, for code at `address` in symbols.txt: its name in `splits.txt`, else the
+    one `symbols` already gives that code. On the first analysis neither has it, and dtk names a code section
+    `.text<index>` until its analysis ends (#316): only the section .init branches into is `.text` by then. dtk looks
+    a symbol's section up by name first, so plain `.text` would send code in another section there ("Invalid address
+    ... within section .text"); `.text<index>` finds the right one, and when that section is the `.text` one, the name
+    matches none and dtk finds the section by the symbol's address."""
+    return (_splits_section(root, game_id, index)
+            or (_symbol_section(symbols, address) if address is not None else None)
+            or f".text{index}")
 
 
 def _unique_in(path: Path) -> list[str]:
@@ -660,11 +681,12 @@ def _overlap_hint(root: Path, game_id: str, log_tail: str) -> str | None:
         return None
     sec_idx = int(m.group(1))
     start, end, inner = int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)
-    # #316: resolve the section index from splits.txt (e.g. `.text3` on a DOL with multiple `.text` sections)
-    # instead of hardcoding `.text`, which would point at the last `.text` range after `_unique_sections`.
-    section = _section_name(root, game_id, sec_idx)
     path = root / "config" / game_id / "symbols.txt"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
+    # #316: resolve the section index from splits.txt (e.g. `.text3` on a DOL with multiple `.text` sections)
+    # instead of hardcoding `.text`, which would point at the last `.text` range after `_unique_sections`.
+    # On the first analysis there's no splits.txt yet: see _section_name for the name dtk uses then.
+    section = _section_name(root, game_id, sec_idx, text, start)
     line_re = rf"^(\S+) = {re.escape(section)}:0x([0-9A-Fa-f]{{8}});(.*?)size:0x([0-9A-Fa-f]+)(.*)$"
     lines = text.splitlines()
     at = next((i for i, ln in enumerate(lines) if (mm := re.match(line_re, ln)) and int(mm.group(2), 16) == start), None)
