@@ -662,6 +662,8 @@ def _install(tid: str, *, accept_license: bool, force: bool, log, linux: bool | 
                     ("config_sub_url", "config_sub_sha256", "config.sub"),
                 ):
                     pinned.append({"url": part[url_key], "sha256": part[hash_key]})
+            elif part.get("build") == "agbcc":
+                _build_agbcc(archive, dest, part, log)
             elif part.get("binary"):  # a plain executable, not an archive
                 shutil.copyfile(archive, dest / part["binary"])
                 os.chmod(dest / part["binary"], 0o755)
@@ -947,6 +949,108 @@ def _build_psx_gcc_263(archive: Path, dest: Path, part: dict, log) -> None:
             target = dest / name
             shutil.copy2(build / binary, target)
             target.chmod(0o755)
+
+
+def _build_agbcc(archive: Path, dest: Path, part: dict, log) -> None:
+    """Build agbcc (and old_agbcc) from pret's pinned source for macOS.
+
+    The only host tools are Xcode's clang and make. The pret/agbcc source is
+    checksum-pinned by this toolchain part.
+    """
+    if not shutil.which("/usr/bin/clang") or not shutil.which("/usr/bin/make"):
+        raise ToolchainError(
+            "Building agbcc for Game Boy Advance needs Xcode Command Line Tools. "
+            "Run `xcode-select --install`, then try again."
+        )
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="decomp-agbcc-") as tmp:
+        root = Path(tmp)
+        source_root = root / "source"
+        source_root.mkdir()
+        _extract(archive, source_root, None)
+        # The archive extracts to a directory like agbcc-<commit>
+        gcc_dir = next(source_root.glob("agbcc-*/gcc"), None)
+        if gcc_dir is None:
+            raise ToolchainError("The pinned agbcc source archive has no gcc directory.")
+        # Build old_agbcc first
+        log("  building old_agbcc (first install only)")
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(gcc_dir), "-j1", "old"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=300,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't build old_agbcc: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't build old_agbcc. Install Xcode Command Line Tools and retry.\n"
+                                 + (res.stdout + res.stderr)[-4000:])
+        old_agbcc = gcc_dir / "old_agbcc"
+        if not old_agbcc.is_file():
+            raise ToolchainError("old_agbcc build did not produce old_agbcc binary.")
+        # Save old_agbcc before cleaning
+        saved_old_agbcc = root / "old_agbcc"
+        shutil.copy2(old_agbcc, saved_old_agbcc)
+        # Clean and build agbcc
+        log("  building agbcc (first install only)")
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(gcc_dir), "-j1", "clean"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=120,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't clean agbcc build: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't clean agbcc build. Install Xcode Command Line Tools and retry.\n"
+                                 + (res.stdout + res.stderr)[-4000:])
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(gcc_dir), "-j1"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=300,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't build agbcc: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't build agbcc. Install Xcode Command Line Tools and retry.\n"
+                                 + (res.stdout + res.stderr)[-4000:])
+        agbcc = gcc_dir / "agbcc"
+        if not agbcc.is_file():
+            raise ToolchainError("agbcc build did not produce agbcc binary.")
+        # Install binaries
+        bin_dir = dest / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(agbcc, bin_dir / "agbcc")
+        (bin_dir / "agbcc").chmod(0o755)
+        shutil.copy2(saved_old_agbcc, bin_dir / "old_agbcc")
+        (bin_dir / "old_agbcc").chmod(0o755)
+        # Install headers: libc/include and ginclude/*
+        include_dir = dest / "include"
+        include_dir.mkdir(parents=True, exist_ok=True)
+        source_base = gcc_dir.parent
+        libc_include = source_base / "libc" / "include"
+        if libc_include.is_dir():
+            for header in libc_include.iterdir():
+                if header.is_file():
+                    shutil.copy2(header, include_dir / header.name)
+        ginclude = source_base / "ginclude"
+        if ginclude.is_dir():
+            for header in ginclude.iterdir():
+                if header.is_file():
+                    shutil.copy2(header, include_dir / header.name)
 
 
 def venv_bin(venv: Path, name: str) -> Path:
