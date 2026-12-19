@@ -691,10 +691,12 @@ no drafts, and the DS latest/best attempt switch (PR #254). The rest:
   keeps the split's layout and rebuilds; GameCube/Wii join in `consoles/gc_wii/scratch.py` as DS's does.
 
 - **Kernel and SDK library code set aside and named (N64, GameCube, Wii, DS)** (`Console.sets_aside`,
-  `consoles/*/scratch.py`, `arch/arm.py`). PC and Xbox set aside the code their compiler and libraries generate; these
-  consoles count their SDK's linked-in library code as the game's, and DS's BIOS calls are set aside as assembly
-  without their names. Start with known-library signatures or a hash list (`Console.library_candidate`, `kits/` for
-  SDKs) and name the DS `svc` numbers as PS2's syscalls are (`consoles/ps2/syscalls.py`).
+  `consoles/*/scratch.py`, `arch/arm.py`). PC and Xbox set aside the code their compiler and libraries generate, and
+  GameCube and Wii the library code decomp-toolkit's signatures name (the part its 140 signatures cover,
+  `consoles/gc_wii/dtklib.py`); the rest of their SDK, and everything on N64 and DS, needs signatures or a hash list
+  made from the user's own SDK libraries (`Console.library_candidate`, `kits/` for SDKs). DS's BIOS calls are set aside
+  as assembly without their names; its `svc` numbers would be named as PS2's syscalls are
+  (`consoles/ps2/syscalls.py`).
 
 - **The game's own debug symbols on N64, PS1, GameCube, Wii and DS** (`Console.debug_info`/`debug_of`,
   `consoles/ps2/debuginfo.py`, `consoles/pc/debuginfo.py`). PS2 reads STABS/DWARF 1 and PC its PDB, map and COFF

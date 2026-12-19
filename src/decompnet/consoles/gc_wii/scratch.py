@@ -512,6 +512,61 @@ def file_ranges(root: Path, version: str, source_dir: str) -> dict[str, list[tup
     return out
 
 
+_LIBRARY_LINE = re.compile(r"^(\S+) = \S+; // type:function\b")
+
+
+def library_functions(root: Path, version: str) -> dict[str, str]:
+    """The project's functions decomp-toolkit named from its signatures (dtklib), as symbol -> reason. The names are
+    in the symbols.txt files its split wrote, the program's and every module's (a module often links its own copy of
+    the library, so a name can name a function in several of them): a function whose name the table has is library
+    code, which the game's authors didn't write. `main` and `__init_user` are not in the table: __start's signature
+    names the calls to them, but they are the game's own."""
+    from . import dtklib
+
+    out = {}
+    for path in sorted((root / "config" / version).rglob("symbols.txt")):
+        for line in _read(path).splitlines():
+            m = _LIBRARY_LINE.match(line)
+            if m and m.group(1) in dtklib.SIGNATURES:
+                out[m.group(1)] = f"library code: {m.group(1)} ({dtklib.SIGNATURES[m.group(1)]}), {dtklib.DTK_WHY}"
+    return out
+
+
+def set_aside_library_functions(root: Path, version: str) -> int:
+    """Write config/<version>/set_aside.json with the functions of `library_functions`, the entries the user wrote
+    kept and this module's own replaced (DTK_WHY ends them). Returns how many functions it set aside. The file is
+    nothing the project's build reads, so the rebuild stays as it was; forkengine._set_aside reads it as symbol ->
+    reason, the form a dtk project has (it has no functions.json, whose names the file's address forms need)."""
+    from . import dtklib
+
+    ours = library_functions(root, version)
+    listed = root / "config" / version / "set_aside.json"
+    try:
+        was = json.loads(listed.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        was = {}
+    if not isinstance(was, dict):  # (the user's file to keep: anything but a mapping is replaced)
+        was = {}
+    theirs = {k: why for k, why in was.items()
+              if not (isinstance(why, str) and why.endswith(dtklib.DTK_WHY))}
+    now = dict(sorted({**ours, **theirs}.items()))
+    if now != was:
+        listed.write_text(json.dumps(now, indent=1), encoding="utf-8")
+    return len(ours)
+
+
+def library_functions_settled(root: Path, version: str) -> bool:
+    """Whether set_aside.json already holds this module's entries (set_aside_library_functions ran)."""
+    from . import dtklib
+
+    try:
+        listed = json.loads((root / "config" / version / "set_aside.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(listed, dict) and any(isinstance(why, str) and why.endswith(dtklib.DTK_WHY)
+                                            for why in listed.values())
+
+
 def _build(fp: ForkProject, log) -> tuple[bool, str]:
     ok, tail = fp.run([sys.executable, "configure.py", *tool_args()], log=log)
     if not ok:
@@ -949,6 +1004,11 @@ write_asm: true
     rebuild = {"identical": True, "detail": "identical"} if ok else {
         "identical": False, "detail": f"{len(diff)} files differ: {', '.join(diff[:8])}{', ...' if len(diff) > 8 else ''}"}
 
+    aside = set_aside_library_functions(root, gid)
+    if aside:
+        log(f"{aside} functions are library code decomp-toolkit's signatures know (Nintendo's SDK, MSL, MetroTRK): "
+            "set aside, out of the agents' way and the progress")
+
     (root / ".decomp.wtf.json").write_text(json.dumps({
         "created": "from scratch", "platform": platform, "version": gid, "compiler": compiler,
         "game": {"what": "your copy of the game", "path": f"orig/{gid}/" + ("sys/main.dol" if info["kind"] == "dol" else game.name),
@@ -956,6 +1016,7 @@ write_asm: true
         # a project that doesn't rebuild identically yet builds what decompiling needs (not its checksum step)
         "setup": [["python", "configure.py", *tool_args()], ["ninja"] if ok else ["ninja", "all_source", f"build/{gid}/report.json"]],
         "rebuild": rebuild,
+        "analysis": 1,  # what on_start gives a project made before (GameCube.ANALYSIS): the library code set aside
     }, indent=2), encoding="utf-8")
     (root / "README.example.md").unlink(missing_ok=True)
     with open(root / ".gitignore", "a", encoding="utf-8") as f:

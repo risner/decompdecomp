@@ -393,6 +393,121 @@ def test_library_code_given_back_to_the_agents_stays_open_and_counts(tmp_path, m
     assert _statuses(net)["lib_b"] == "open" and _sums(net) == (3, 1)
 
 
+
+def _dtk_project(net: RomNetwork, root: Path, monkeypatch, report: dict, units: list[Unit]) -> str:
+    """A GameCube or Wii project from scratch whose symbols.txt files hold what decomp-toolkit's split wrote:
+    functions it named from its signatures (dtklib) beside the game's own, in the program and in a module."""
+    (root / "config" / "v").mkdir(parents=True)
+    (root / "config" / "v" / "symbols.txt").write_text(
+        "OSInit = .text:0x80005100; // type:function size:0x2DC scope:global\n"
+        "main = .init:0x80003214; // type:function size:0xC scope:global\n"
+        "fn_80005200 = .text:0x80005200; // type:function size:0x10\n"
+        "_ctors = .ctors:0x80007100; // type:label scope:global\n", encoding="utf-8")
+    (root / "config" / "v" / "rels" / "m").mkdir(parents=True)
+    (root / "config" / "v" / "rels" / "m" / "symbols.txt").write_text(
+        "memset = .text:0x40; // type:function size:0x2C\n", encoding="utf-8")
+    (root / ".decomp.wtf.json").write_text(json.dumps({"created": "from scratch", "platform": "gc", "version": "v"}))
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "origin": "scratch", "version": "v",
+                                                 "fork_kind": "manifest", "platform": "gc", "ready": False}, "x")
+    monkeypatch.setattr(ForkProject, "report", lambda self: report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: units)
+    return "p"
+
+
+def test_dtk_library_functions_are_set_aside_by_symbol_and_a_given_back_one_stays_open(tmp_path, monkeypatch):
+    """A GameCube or Wii project's symbols.txt files name library functions from decomp-toolkit's signatures
+    (brief 57: Nintendo's SDK, MSL, MetroTRK), and nothing in the files says so (dtklib's table tells them): the
+    project sets each one aside by symbol, keeping the entries the user wrote, and main — whose call __start's
+    signature names — stays the game's own. Sync sets them aside where the scope is the game's own code and out
+    of its progress; the whole program opens them; one given back stays open and counts again."""
+    from decompnet.consoles.gc_wii import dtklib, scratch
+
+    report = {"measures": {"total_functions": 4, "matched_functions": 0, "total_code": "112", "matched_code": "0"},
+              "units": [{"name": "auto", "functions": [_fn("OSInit", 0x80005100), _fn("main", 0x80003214),
+                                                       _fn("fn_80005200", 0x80005200)]},
+                        {"name": "module", "functions": [_fn("memset", 0x40)]}]}
+    units = [Unit("auto", None, None, "src/auto/text_80005100.c", False, None),
+             Unit("module", None, None, "src/auto/m/text_40.c", False, None)]
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    slug = _dtk_project(net, tmp_path / "ws" / "p", monkeypatch, report, units)
+    assert scratch.set_aside_library_functions(tmp_path / "ws" / "p", "v") == 2
+    assert json.loads((tmp_path / "ws" / "p" / "config" / "v" / "set_aside.json").read_text(encoding="utf-8")) == {
+        "OSInit": f"library code: OSInit ({dtklib.SDK}), {dtklib.DTK_WHY}",
+        "memset": f"library code: memset ({dtklib.MSL}), {dtklib.DTK_WHY}"}
+    assert scratch.library_functions_settled(tmp_path / "ws" / "p", "v")
+    (tmp_path / "ws" / "p" / "config" / "v" / "set_aside.json").write_text(json.dumps(
+        {"OSInit": "the game's own, I say"}), encoding="utf-8")  # the user's word over ours
+    assert scratch.set_aside_library_functions(tmp_path / "ws" / "p", "v") == 2
+    listed = json.loads((tmp_path / "ws" / "p" / "config" / "v" / "set_aside.json").read_text(encoding="utf-8"))
+    assert listed["OSInit"] == "the game's own, I say" and "memset" in listed
+    (tmp_path / "ws" / "p" / "config" / "v" / "set_aside.json").write_text(json.dumps(
+        {"OSInit": f"library code: OSInit ({dtklib.SDK}), {dtklib.DTK_WHY}",
+         "memset": f"library code: memset ({dtklib.MSL}), {dtklib.DTK_WHY}"}), encoding="utf-8")
+
+    net.forks.sync(slug, log=lambda *_: None)
+    assert _statuses(net) == {"OSInit": "asm", "main": "open", "fn_80005200": "open", "memset": "asm"}
+    assert _sums(net) == (2, 0)  # main and the fn_: OSInit and memset are library code
+    net.forks.set_scope(slug, "program", log=lambda *_: None)  # the whole program: worked on and counted
+    assert _statuses(net) == {"OSInit": "open", "main": "open", "fn_80005200": "open", "memset": "open"}
+    net.forks.set_scope(slug, "game", log=lambda *_: None)
+    net.reopen("OSInit", slug)  # the user says a match makes it after all
+    m = net.forks.sync(slug, log=lambda *_: None)
+    assert _statuses(net)["OSInit"] == "open" and _statuses(net)["memset"] == "asm"
+    assert _sums(net) == (3, 0)
+    assert (m["total_functions"], m["set_aside_functions"]) == (3, 1)
+
+
+def test_a_gc_project_made_before_gets_dtk_library_functions_set_aside_once(tmp_path, monkeypatch):
+    """on_start gives a project made before the same set-aside as a project imported now (scratch.create), once:
+    set_aside.json written and committed (it's a project file) with one line in the feed, and the manifest saying
+    the step has reached it. The next start does nothing; a project whose set_aside.json already holds the
+    entries only gets the manifest's word; one that isn't ours (forked by address) gets nothing at all."""
+    import subprocess
+
+    from decompnet.consoles.gc_wii import GAMECUBE, dtklib
+
+    def commits(root: Path) -> list[str]:
+        ok, out = ForkProject(root, "gc").git("log", "--format=%s")
+        return out.splitlines() if ok else []
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    report = {"measures": {"total_functions": 2, "matched_functions": 0, "total_code": "48", "matched_code": "0"},
+              "units": [{"name": "auto", "functions": [_fn("OSInit", 0x80005100), _fn("fn_80005200", 0x80005200)]}]}
+    units = [Unit("auto", None, None, "src/auto/text_80005100.c", False, None)]
+    _dtk_project(net, root, monkeypatch, report, units)
+    subprocess.run(["git", "init", "-q", root], check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Start the v decompilation"], cwd=root, check=True)
+
+    GAMECUBE.on_start(net, "p", log=lambda *_: None)
+    assert json.loads((root / "config" / "v" / "set_aside.json").read_text(encoding="utf-8")) == {
+        "OSInit": f"library code: OSInit ({dtklib.SDK}), {dtklib.DTK_WHY}",
+        "memset": f"library code: memset ({dtklib.MSL}), {dtklib.DTK_WHY}"}
+    assert commits(root) == ["Analyse the game again: set aside 2 functions of library code decomp-toolkit's "
+                             "signatures name", "Start the v decompilation"]  # newest first
+    events = net.store.all("SELECT kind, detail FROM events WHERE kind='analysis'")
+    assert len(events) == 1 and "2 functions are library code decomp-toolkit's signatures know" in events[0]["detail"]
+    assert json.loads((root / ".decomp.wtf.json").read_text(encoding="utf-8"))["analysis"] == 1
+
+    GAMECUBE.on_start(net, "p", log=lambda *_: None)  # once: nothing more, whatever the file's state
+    (root / "config" / "v" / "set_aside.json").unlink()  # even with the file gone: the step has reached it
+    GAMECUBE.on_start(net, "p", log=lambda *_: None)
+    assert len(commits(root)) == 2 and len(net.store.all("SELECT * FROM events WHERE kind='analysis'")) == 1
+
+    (root / ".decomp.wtf.json").write_text(json.dumps({"created": "from scratch", "platform": "gc", "version": "v",
+                                                      "analysis": 0}))  # a manifest that lost the word, file there
+    (root / "config" / "v" / "set_aside.json").write_text(json.dumps(
+        {"memset": f"library code: memset ({dtklib.MSL}), {dtklib.DTK_WHY}"}), encoding="utf-8")
+    GAMECUBE.on_start(net, "p", log=lambda *_: None)
+    assert len(commits(root)) == 2 and len(net.store.all("SELECT * FROM events WHERE kind='analysis'")) == 1
+    assert json.loads((root / ".decomp.wtf.json").read_text(encoding="utf-8"))["analysis"] == 1
+
+    (root / ".decomp.wtf.json").write_text(json.dumps({"platform": "gc", "version": "v"}))  # a public decomp
+    GAMECUBE.on_start(net, "p", log=lambda *_: None)
+    assert json.loads((root / ".decomp.wtf.json").read_text(encoding="utf-8")).get("analysis") is None
+
 def _unanalysed(monkeypatch, left: list[str]) -> list[str]:
     """The project's console says its import left `left[0]` unanalysed (Console.unanalysed) until a new analysis
     brings it in (analyse_unanalysed); returns the slugs analysed."""

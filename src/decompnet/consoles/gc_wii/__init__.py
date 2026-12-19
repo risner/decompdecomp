@@ -3,7 +3,9 @@ a dtk-template project (decomp-toolkit splits the game) built with Metrowerks Co
 
 - scratch.py: a dtk-template project for the user's game, from a disc image (ISO, GCM, RVZ, WIA, WBFS, CISO, GCZ)
   or a program (DOL): the game's id, its modules (RELs), the first build that must rebuild it byte for byte. It also
-  reads and writes configure.py for each source file's own CodeWarrior version (issue #26).
+  reads and writes configure.py for each source file's own CodeWarrior version (issue #26), and sets the library
+  code decomp-toolkit's signatures name aside (dtklib).
+- dtklib.py: the function names decomp-toolkit's signatures can give, and the library each is from.
 - guides/mwcc.md: what agents read about matching CodeWarrior's code.
 
 dtk projects someone published are forked like any public decomp: forks/ reads their layout (forks/dtksplits.py).
@@ -56,6 +58,10 @@ class GameCube(Console):
     usual = "GC/1.3.2"  # what most of its games were built with: the default until the game says otherwise
     compiler_config = (".decomp.wtf.json", "configure.py", "config/**/*")  # Object(...) versions, splits.txt
     disc_kinds = ("gc", "packed")  # what scratch.disc_kind says its discs are (a compressed one can be either's)
+    # what a project's config holds, in its manifest's "analysis" (on_start brings one with less up), one step:
+    # 1 (or none: every project made before it) the library code decomp-toolkit's signatures name, set aside
+    # (scratch.set_aside_library_functions), which its import writes with the project's first commit
+    ANALYSIS = 1
 
     def sniff(self, head: bytes, file) -> bool:
         from . import scratch
@@ -89,6 +95,36 @@ class GameCube(Console):
         from . import scratch
 
         return scratch.tool_args()
+
+    def on_start(self, net, slug: str, log=print) -> None:
+        """A project made by an older decompdecomp gets, once, the library code decomp-toolkit's signatures name
+        (dtklib: Nintendo's SDK, MSL, MetroTRK) set aside, as a project imported now has it: out of the agents' way
+        and the progress, where the scope is the game's own code (forkengine.sync). The names are in the project's
+        symbols.txt files, where decomp-toolkit's split put them, so nothing has to be analysed again; and
+        set_aside.json is nothing the project's build reads, so there is no rebuild to check either — the file is
+        written whatever state the project's build is in, committed, and its next sync sets the functions aside.
+        A project that isn't ours (a public decomp forked by address), or one this step has reached (its manifest's
+        "analysis", or set_aside.json already holding the entries), gets nothing."""
+        from . import scratch
+
+        if not net.fork_slug(slug):
+            return
+        fp = net.forks.get(slug)[1]
+        manifest = fp.manifest or {}
+        if manifest.get("created") != "from scratch" or manifest.get("analysis", 0) >= self.ANALYSIS:
+            return
+        version = manifest["version"]
+        if not scratch.library_functions_settled(fp.root, version):
+            aside = scratch.set_aside_library_functions(fp.root, version)
+            if aside:
+                net.forks._commit_paths(net.project_row(slug), fp, [f"config/{version}/set_aside.json"],
+                                         f"Analyse the game again: set aside {aside} functions of library code "
+                                         "decomp-toolkit's signatures name\n\nBy decompdecomp.")
+                with net.store.tx() as db:
+                    net._event(db, net.project_row(slug)["id"], None, "analysis",
+                               f"{aside} functions are library code decomp-toolkit's signatures know (Nintendo's "
+                               "SDK, MSL, MetroTRK): set aside, out of the agents' way and the progress")
+        fp.update_manifest(analysis=self.ANALYSIS)
 
     def identity(self, path: Path) -> str | None:
         """The disc's main program (any disc format; a DOL on its own too): the same game in another disc format is
