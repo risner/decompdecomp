@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import shutil
 import threading
 import time
@@ -472,6 +473,32 @@ def test_a_failed_edited_match_keeps_the_last_match_as_a_best_backup(project):
     net.progress.sync("game", force=True)
     fn = net._function("f", "game")
     assert fn["status"] == "open" and fn["best_source"] == "known match"
+    assert path.read_text() == "compile error"
+
+
+def test_a_forced_sync_sees_a_same_size_same_mtime_in_place_edit(project):
+    """A rewrite that keeps the file's size and mtime is still seen by a forced sync.
+
+    Windows' clock ticks every 15.6 ms (FAT's every 2 s), so a same-length in-place edit just after a sync can keep
+    the mtime the sync cached. The forced check also hashes recently modified files, so the edit is judged; without
+    that it returned early and left the function matched."""
+    net, folder, _ = project
+    # Windows writes "\n" as "\r\n": one fewer character in the matched source gives the same 13 on-disk bytes as
+    # "compile error" there, while every other platform renders the longer source to 13 bytes.
+    known = "known match" if os.linesep == "\r\n" else "known match!"
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched',matched_source=?,matched_at=1 WHERE name='f'", (known,))
+    net.progress.sync("game", force=True)
+    path = folder / "src/f.c"
+    before = path.stat()
+    path.write_text("compile error", encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert after.st_size == before.st_size == 13
+    assert after.st_mtime_ns == before.st_mtime_ns
+    net.progress.sync("game", force=True)
+    fn = net._function("f", "game")
+    assert fn["status"] == "open" and fn["best_source"] == known
     assert path.read_text() == "compile error"
 
 

@@ -8,9 +8,10 @@ validated before its files or database state are changed.
 
 Change detection guarantee: a non-forced check compares the manifest's and the three folders' stats and may skip an
 in-place file edit until the one-second autosave; a forced check (judging, tools, routes, saves, the autosave) compares
-every file's name, size and mtime, so an editor's in-place write (which leaves its directory's mtime alone) is seen
-before code is judged or a write is acknowledged. A file hash in the baseline is always compared for every file a
-sync is about to write or remove.
+every file's name, size and mtime, and the content of files modified in the last two seconds (a coarse file system
+clock can stamp a same-length in-place rewrite with the same mtime), so an editor's in-place write (which leaves its
+directory's mtime alone) is seen before code is judged or a write is acknowledged. A file hash in the baseline is
+always compared for every file a sync is about to write or remove.
 """
 
 from __future__ import annotations
@@ -33,6 +34,10 @@ from . import saves
 
 log = logging.getLogger("decompdecomp")
 CHECK_SECONDS = 0.25  # a non-forced check of an unchanged folder is this rare per project
+# A file modified this recently carries its content's digest in a forced signature: a file system's clock can be coarse
+# (FAT rounds mtime to 2 s, Windows ticks every 15.6 ms), so two same-length writes in one tick can share a size and
+# mtime. Once a file is older, any later write gets a new mtime.
+RECENT_FILE_SECONDS = 2
 # A sync that failed (its game file gone) is tried again by reads and the autosave only when what it reads changed, or
 # after this long. Retried on every one, two such projects cost 2.9 s each second in the autosave alone, and each try
 # claimed a function anew. A user's action or a compile (forced) always tries again: a compiler installed meanwhile.
@@ -358,6 +363,29 @@ def _database_newer(net, proj, manifest: dict, stored_revision: int) -> set[str]
     return {row["name"] for row in rows}
 
 
+def _digest(path: Path) -> str | None:
+    """A file's bytes, hashed; None while it can't be read (its stats still tell a check what they can)."""
+    try:
+        with open(path, "rb", buffering=0) as file:
+            return hashlib.sha1(file.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def _recent_file(info: os.stat_result, recent: float) -> bool:
+    """Whether a forced signature should digest this entry's content: a regular file modified after `recent`."""
+    return stat.S_ISREG(info.st_mode) and info.st_mtime_ns > recent * 1_000_000_000
+
+
+def _signature_entry(name: str, info: os.stat_result, path: Path | None = None) -> tuple:
+    """One file's or folder's entry in a forced signature.
+
+    A recently modified regular file also carries its content digest (`path` is passed for one): a coarse file system
+    clock (FAT's 2 s, Windows' 15.6 ms tick) can give an in-place rewrite of the same length the old mtime, which stats
+    alone would not tell apart. A folder and an older file carry None."""
+    return (name, info.st_mtime_ns, info.st_size, info.st_mode, _digest(path) if path is not None else None)
+
+
 class Progress:
     def __init__(self, net):
         self.net = net
@@ -401,17 +429,22 @@ class Progress:
         in place, so a forced sync uses the deep form (`deep=True`, the default) and sees that edit. A non-forced
         check only needs to know there is something to read."""
         items = []
+        recent = time.time() - RECENT_FILE_SECONDS
         for name in (saves.MANIFEST, "src", "best", "include"):
             path = folder / name
             try:
                 info = os.stat(path, follow_symlinks=False)
-                items.append((name, info.st_mtime_ns, info.st_size, info.st_mode))
+                if deep:
+                    items.append(_signature_entry(name, info, path if _recent_file(info, recent) else None))
+                else:
+                    items.append((name, info.st_mtime_ns, info.st_size, info.st_mode))
                 if deep and stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode):
                     with os.scandir(path) as entries:
                         children = sorted(entries, key=lambda entry: entry.name)
                     for child in children:
                         info = child.stat(follow_symlinks=False)
-                        items.append((f"{name}/{child.name}", info.st_mtime_ns, info.st_size, info.st_mode))
+                        items.append(_signature_entry(f"{name}/{child.name}", info,
+                                                      path / child.name if _recent_file(info, recent) else None))
             except OSError:
                 items.append((name, None))
         return tuple(items)
@@ -428,14 +461,18 @@ class Progress:
         None, so the cache stays cold and the next sync reads the folder: an edit is never acknowledged unseen."""
         entries = {item[0]: item for item in cached}
         items = []
+        recent = time.time() - RECENT_FILE_SECONDS
         for name in (saves.MANIFEST, "src", "best", "include"):
             path = folder / name
+            if name == saves.MANIFEST and name not in touched and name in entries:
+                items.append(entries[name])
+                continue
             try:
                 info = os.stat(path, follow_symlinks=False)
             except OSError:
                 items.append((name, None))
                 continue
-            items.append((name, info.st_mtime_ns, info.st_size, info.st_mode))
+            items.append(_signature_entry(name, info, path if _recent_file(info, recent) else None))
             if name == saves.MANIFEST or not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
                 continue
             with os.scandir(path) as entries_in_dir:
@@ -451,7 +488,8 @@ class Progress:
                 key = prefix + child.name
                 if key in touched or key not in entries:
                     child_info = child.stat(follow_symlinks=False)
-                    items.append((key, child_info.st_mtime_ns, child_info.st_size, child_info.st_mode))
+                    items.append(_signature_entry(key, child_info,
+                                                  path / child.name if _recent_file(child_info, recent) else None))
                 else:
                     items.append(entries[key])
         return tuple(items)
