@@ -215,7 +215,9 @@ namespace Decompdecomp {
                 } finally {
                     if (leaving) restoringDepth--;
                     lastState = form.WindowState;
-                    if (lastState == FormWindowState.Normal && !leaving) lastNormalSize = form.Size;
+                    // (after a restore too: one that gives the window another size, as snapping a maximized window does,
+                    // is what the next restore's added frame is measured from)
+                    if (lastState == FormWindowState.Normal) lastNormalSize = form.Size;
                 }
                 return;
             }

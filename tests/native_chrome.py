@@ -263,5 +263,33 @@ try:
     restore_form.WindowState = FormWindowState.Normal
     Application.DoEvents()
     assert bounds_of(restore_form) == moved
+
+    # A restore that gives the window another size itself, in one step (as snapping a maximized window does): the next
+    # restores keep that size.
+    class Placement(ctypes.Structure):
+        _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("show", wintypes.UINT),
+                    ("min_position", wintypes.POINT), ("max_position", wintypes.POINT), ("normal", wintypes.RECT)]
+
+    for name in ("GetWindowPlacement", "SetWindowPlacement"):
+        getattr(user32, name).argtypes = [wintypes.HWND, ctypes.POINTER(Placement)]
+        getattr(user32, name).restype = wintypes.BOOL
+    for away, size in ((FormWindowState.Minimized, (720, 520)), (FormWindowState.Maximized, (760, 560))):
+        restore_form.WindowState = away
+        Application.DoEvents()
+        placement = Placement(length=ctypes.sizeof(Placement))
+        assert user32.GetWindowPlacement(hwnd, ctypes.byref(placement))
+        placement.show = 4  # SW_SHOWNOACTIVATE
+        placement.normal = wintypes.RECT(60, 40, 60 + size[0], 40 + size[1])
+        assert user32.SetWindowPlacement(hwnd, ctypes.byref(placement))
+        Application.DoEvents()
+        assert restore_form.WindowState == FormWindowState.Normal
+        restored = bounds_of(restore_form)
+        assert restored[2:] == size
+        for _ in range(2):
+            restore_form.WindowState = FormWindowState.Minimized
+            Application.DoEvents()
+            restore_form.WindowState = FormWindowState.Normal
+            Application.DoEvents()
+            assert bounds_of(restore_form) == restored
 finally:
     restore_form.Dispose()
