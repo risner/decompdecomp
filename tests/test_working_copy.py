@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from decompnet import compiler
-from decompnet.forks.project import ForkError, ForkProject, _in_folder
+from decompnet.forks.project import _ABSOLUTE, ForkError, ForkProject, _in_folder
 
 FILES = {"src/auto/a.cpp": "int a;", "include/common.h": "typedef int s32;", "config/game/functions.json": "{}",
          "tools/configure.py": "", "build.ninja": "rule cl", "objdiff.json": "{}", ".ninja_log": "# ninja log v7",
@@ -265,12 +265,29 @@ def test_a_header_recorded_somewhere_else_is_left_out_so_its_object_is_built_aga
     """A project that was moved, or a record of a ninja this doesn't know."""
     ninja, depfile = project.root / ".ninja_deps", "build/game/src/auto/a.d"
     (project.root / depfile).write_text("a.o: a.c \\\n\t/old/place/include/common.h\n")
-    for data in (_deps("a.o", "a.c", "/old/place/include/common.h"), _deps("a.o", "a.c").replace(b"\4", b"\5", 1)):
+    for data in (_deps("a.o", "a.c", "/old/place/include/common.h"), _deps("a.o", "a.c").replace(b"\4", b"\5", 1),
+                 _deps("a.o", "a.c") + struct.pack("<I", 2) + b"xx"):  # (or a record too short to be one)
         ninja.write_bytes(data)
         copy, _ = project.working_copy()
         assert not (copy.root / ".ninja_deps").exists() and not (copy.root / depfile).exists()
         assert ninja.read_bytes() == data and (project.root / depfile).exists()
         shutil.rmtree(copy.root)
+
+
+@pytest.mark.parametrize("path", ['"/old/common.h"', '"C:\\old\\common.h"', "C:/old/common.h", "\\\\server\\share\\common.h"])
+def test_an_absolute_path_is_one_quoted_or_on_a_network_share(path):
+    assert _ABSOLUTE.search(f"a.o: a.c \\\n\t{path}\n") and not _ABSOLUTE.search("a.o: a.c \\\n\tinclude\\common.h\n")
+
+
+def test_a_report_made_in_the_copy_is_saved_in_the_project(project, monkeypatch):
+    """The app reads the last one from the project (code no source file covers), and the copy's goes when it quits."""
+    made = []
+    monkeypatch.setattr("decompnet.forks.project.objdiff.report", lambda root, out: made.append((root, out)) or {})
+    copy, _ = project.working_copy()
+    copy.report()
+    project.report()
+    saved = project.root / ".decomp-wtf" / "report.json"
+    assert made == [(copy.root, saved), (project.root, saved)]
 
 
 def test_a_windows_path_is_known_whatever_its_slashes():

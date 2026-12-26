@@ -65,7 +65,7 @@ COPIED_FILES = (".decomp.wtf.json", "build.ninja", "configure.py", "objdiff.json
 # asm; DS: delinks). The rebuilt game isn't there at all
 LINKED = ("orig", "extract")
 SPLIT = ("target", "obj", "asm", "delinks")
-REBUILT = (".exe", ".xbe", ".dol", ".elf", ".rel", ".plf", ".preplf", ".nds", ".xMAP")
+REBUILT = (".exe", ".xbe", ".dol", ".elf", ".rel", ".plf", ".preplf", ".nds", ".xmap")  # (in lower case)
 _COPIES: dict[Path, dict[str, tuple[int, int]]] = {}
 _UNBUILT: set[Path] = set()  # the copies with something in them to build
 _COPY_LOCK = threading.Lock()
@@ -76,7 +76,7 @@ def _stamp(path: Path) -> tuple[int, int]:
     return info.st_mtime_ns, info.st_size
 
 
-_ABSOLUTE = re.compile(r"(?:^|\s)(?:/|[A-Za-z]:[\\/])")
+_ABSOLUTE = re.compile(r'(?:^|[\s"])(?:/|\\\\|[A-Za-z]:[\\/])')  # (a network share too, quoted or not)
 _NINJA_DEPS = b"# ninjadeps\n" + struct.pack("<I", 4)
 
 
@@ -101,6 +101,8 @@ def _moved_deps(log: bytes, root: re.Pattern, to: str) -> bytes | None:
             break
         record = log[at:end]
         if not size >> 31:
+            if size < 4:  # (no room for its number: not a record)
+                return None
             path, moved = root.subn(lambda _: to, record[4:-4].rstrip(b"\0").decode("utf-8", "surrogateescape"), count=1)
             if not moved and _ABSOLUTE.match(path):
                 return None
@@ -503,7 +505,7 @@ class ForkProject:
         _COPIES.pop(at, None)
         shutil.rmtree(at)
         shutil.copytree(self.root / built, at / built, ignore=lambda folder, names: [
-            n for n in names if n.endswith(REBUILT) or Path(folder) == self.root / built and n in SPLIT])
+            n for n in names if n.lower().endswith(REBUILT) or Path(folder) == self.root / built and n in SPLIT])
         for rel in (*LINKED, *(built / d for d in SPLIT)):
             if (self.root / rel).is_dir():
                 _link_dir(self.root / rel, at / rel)
@@ -585,7 +587,8 @@ class ForkProject:
             seen = _COPIES.setdefault(self.root, {})
             kept = paths = sorted({Path(p).as_posix() for p in paths})
             ninja = self.root / "build.ninja"
-            own = ninja.is_file() and self.root.name.encode() in ninja.read_bytes()
+            # (by its folder's end: ninja escapes the spaces of a whole path)
+            own = ninja.is_file() and re.search(rb"projects[\\/]+" + self.root.name.encode(), ninja.read_bytes())
             files = {rel: (home / rel).resolve() for rel in (*paths, *([] if own else ["build.ninja"]), "objdiff.json")}
             for rel, saved in files.items():
                 if home not in saved.parents:  # (never silently unsaved)
@@ -1374,7 +1377,8 @@ class ForkProject:
         return self.run(keep_going([_tool(make) or make, *cfg.get("custom_args", [])]), log=log, failed=failed)
 
     def report(self) -> dict:
-        return objdiff.report(self.root, self.root / STATE / "report.json")
+        """The progress report, saved in the project whichever folder it measures: the app reads the last one there."""
+        return objdiff.report(self.root, (self.home or self.root) / STATE / "report.json")
 
     def diff(self, unit: Unit, symbol: str) -> objdiff.FunctionDiff:
         return objdiff.diff(unit.target, unit.base, symbol, cwd=self.root, options=self.diff_options(unit),
