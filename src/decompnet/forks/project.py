@@ -461,13 +461,17 @@ class ForkProject:
         return copy
 
     def current_copy(self, as_it_is: bool = False) -> "ForkProject | None":
-        """The working copy when it's there, with nothing to copy or build first. `as_it_is`: whatever changed since."""
+        """The working copy when it's there, with nothing to copy or build first. `as_it_is`: whatever changed since.
+        None too when it can't be read: working_copy makes it again, or says there's none."""
         with _COPY_LOCK:
-            at = project_work_dir(self.root)
-            if at not in _COPIES or not (at / "build.ninja").is_file():
-                return None
-            if not as_it_is and (at in _UNBUILT or self._project_files() != _COPIES[at]
-                                 or not all((at / rel).exists() for rel in _COPIES[at])):
+            try:
+                at = project_work_dir(self.root, make=False)
+                if at not in _COPIES or not (at / "build.ninja").is_file():
+                    return None
+                if not as_it_is and (at in _UNBUILT or self._project_files() != _COPIES[at]
+                                     or not all((at / rel).exists() for rel in _COPIES[at])):
+                    return None
+            except OSError:
                 return None
         return self._copy(at)
 
@@ -585,7 +589,7 @@ class ForkProject:
         home, changes = self.home.resolve(), []  # (the project's file, its new copy or None: gone, what it was)
         with _COPY_LOCK:
             seen = _COPIES.setdefault(self.root, {})
-            kept = paths = sorted({Path(p).as_posix() for p in paths})
+            kept = paths = sorted({Path(os.path.normpath(p)).as_posix() for p in paths})  # (one name for each file)
             ninja = self.root / "build.ninja"
             # (by its folder's end: ninja escapes the spaces of a whole path)
             own = ninja.is_file() and re.search(rb"projects[\\/]+" + self.root.name.encode(), ninja.read_bytes())

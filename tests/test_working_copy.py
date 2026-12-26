@@ -58,6 +58,26 @@ def test_the_copy_has_what_a_build_needs_and_the_project_gets_only_what_is_saved
     assert project.working_copy()[1] is False  # what was saved isn't copied back
 
 
+def test_looking_for_the_copy_makes_nothing(project, tmp_path):
+    """Looking made the cache and an empty folder in it for every project asked about (review of #437)."""
+    assert project.current_copy() is None and not list((tmp_path / "ram disk").iterdir())
+    copy, _ = project.working_copy()
+    other = ForkProject(tmp_path / "other")
+    assert other.current_copy() is None and list(copy.root.parent.iterdir()) == [copy.root]
+
+
+def test_a_copy_that_cannot_be_read_is_no_copy(project, monkeypatch):
+    """A RAM disk taken away: the error went up to whoever asked, where working_copy has the project build in itself
+    (review of #437)."""
+    copy, _ = project.working_copy()
+    copy.copy_built()
+
+    def gone(*_):
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(ForkProject, "_project_files", gone)
+    assert project.current_copy() is None
+
+
 def test_what_changes_in_the_project_is_copied_again(project):
     copy, _ = project.working_copy()
     copy.copy_built()
@@ -93,6 +113,15 @@ def test_a_path_outside_the_project_is_never_saved(project, path):
     with pytest.raises(ForkError, match="outside the project"):
         copy.save(["src/auto/a.cpp", path])
     assert _texts(project.root) == before
+
+
+def test_two_names_for_one_file_are_saved_once(project):
+    """The second one's new file was gone by then, and the whole save failed (review of #437)."""
+    copy, _ = project.working_copy()
+    (copy.root / "src/auto/a.cpp").write_text("a try's")
+    copy.save(["src/auto/a.cpp", "src/../src/auto/a.cpp"])
+    assert (project.root / "src/auto/a.cpp").read_text() == "a try's"
+    assert not list((project.root / "src/auto").glob(".*"))
 
 
 @pytest.mark.parametrize("fails", ["copy", "replace"])

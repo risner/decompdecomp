@@ -206,39 +206,49 @@ def test_a_file_changed_outside_the_app_is_built_as_it_is(demo):
 
 
 def test_an_edit_saved_while_a_try_builds_is_kept_and_nothing_is_recorded(demo, monkeypatch):
-    """A try at a matched function and at an open one, an edit, and (on PC) a compiler that matches, each with a file it
-    would save changed by an editor while it builds."""
+    """A try at a matched function and at an open one, an edit of its file and of a header, and (on PC) a compiler and
+    flags that match, each with a file it would save changed by an editor while it builds."""
     from decompnet.network import NetworkError
 
     demo.attempt(demo.code)
-    source, real = demo.root / demo.source, ForkProject.build_units
+    source = demo.root / demo.source
 
     def state():
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=demo.root, capture_output=True, text=True).stdout
         return (head, demo.net._function(demo.name, demo.slug)["status"],
                 demo.net.store.one("SELECT COUNT(*) n FROM attempts")["n"])
 
-    def refused(run, edited):
-        text, before = edited.read_text(), state()
+    def refused(run, edited, builds="build_units"):
+        text, before, real = edited.read_text(), state(), getattr(ForkProject, builds)
 
-        def build(self, units, **how):
-            result = real(self, units, **how)
+        def build(self, *args, **how):
+            result = real(self, *args, **how)
             edited.write_text(text + "\n")
             return result
         with monkeypatch.context() as m:
-            m.setattr(ForkProject, "build_units", build)
+            m.setattr(ForkProject, builds, build)
             with pytest.raises(NetworkError, match="changed in the project by something else"):
                 run()
         assert edited.read_text() == text + "\n" and state() == before
         edited.write_text(text)
     refused(lambda: demo.attempt(demo.code.replace("{", "{ /* tidier */", 1)), source)
     refused(lambda: demo.engine.edit_file(demo.agent, demo.slug, demo.source, "", "/* an agent's */"), source)
+    header = "include/common.h"
+    refused(lambda: demo.engine.edit_file(demo.agent, demo.slug, header, "", "typedef int refused;"), demo.root / header,
+            "build_all")
     demo.engine.unmatch(demo.slug, demo.name)
     refused(lambda: demo.attempt(demo.code), source)
     if demo.console.id == "pc":
         compilers = next(demo.root.glob("config/*/file_compilers.json"))
         other = next(c.id for c in demo.console.project_compilers(ForkProject(demo.root)) if c.id != "MSVC/6.0")
         refused(lambda: demo.engine.try_compiler(demo.agent, demo.slug, demo.name, other, source=demo.code), compilers)
+        fp = ForkProject(demo.root)
+        own, flags = demo.console.file_flags(fp, demo.source), next(demo.root.glob("config/*/file_flags.json"))
+        demo.console.set_file_flags(fp, demo.source, ["/Od"])  # (its C matches with the project's, not with these)
+        try:
+            refused(lambda: demo.engine.search_flags(demo.agent, demo.slug, demo.name, source=demo.code), flags)
+        finally:
+            demo.console.set_file_flags(fp, demo.source, own)
     assert demo.attempt(demo.code)["matched"] and demo.percent() == 100
 
 
