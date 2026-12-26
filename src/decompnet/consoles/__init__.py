@@ -656,12 +656,15 @@ class Console:
                 "layout": self.layout}
 
     def describe(self) -> dict:
-        """What the GUI shows about it (the `consoles` list of /api/state)."""
+        """What the GUI shows about it (the `consoles` list of /api/state). A compiler's `own`: it's in a copy of the
+        user's, so it needs no pack."""
+        fixed = getattr(self, "fixed_compilers", self.compilers)
         return {"id": self.id, "name": self.name, "short": self.short or self.name, "aliases": list(self.aliases),
                 "status": self.status, "arch": self.arch, "mode": self.mode, "judge": self.judge, "layout": self.layout,
                 "import_note": self.import_note, "import_error": self.import_error,
                 "features": sorted(self.features), "packs": [*(tool for tool, _ in self.packs), *self.kits],
-                "compilers": [{"id": c.id, "name": c.name, "built": c.built, "target": c.target}
+                "compilers": [{"id": c.id, "name": c.name, "built": c.built, "target": c.target,
+                               "own": c not in fixed}
                               for c in self.compilers],
                 "installable": self.installable_compilers(),
                 "default_compiler": self.default_compiler({}, "") if self.mode else "",

@@ -184,9 +184,9 @@ const packOf = (info) => {
   return CW_PACK[id] || (S.st?.toolchains || []).some((t) => t.id === id && t.license === "proprietary") ? id : "";
 };
 
-/* Which Visual C++ pack a 32-bit Windows program needs, from the head bytes the drop has read: scratch.describe in
-   short, and the pack its version builds with the server's (the PC console's pack_by_version, its 2015-and-newer
-   builds' vc14_builds), so a new pack needs nothing here. A game of 2005-2010 was offered the 6.0-7.1 pack, and its
+/* Which Visual C++ built a Windows program, from the head bytes the drop has read: scratch.describe in short. The
+   pack that version builds with is the server's (the PC console's pack_by_version, its 2015-and-newer builds'
+   vc14_builds), so a new pack needs nothing here. A game of 2005-2010 was offered the 6.0-7.1 pack, and its
    import then asked for 2005-2010's. Its Rich header
    counts the files each tool built (product id << 16 | build, XORed with its key): the compiler whose build is also
    the linker's built the game's own code, else the version that built the most files; without a Rich header, the
@@ -199,7 +199,7 @@ const RICH_COMPILERS = {  // version -> its compilers' product ids (whole-progra
 };
 const RICH_LINKERS = [0x04, 0x13, 0x1e, 0x20, 0x25, 0x28, 0x3c, 0x3d, 0x47, 0x56, 0x5a, 0x78, 0x91, 0x9d, 0xba, 0xcc,
   0xde, 0xf0, 0x102];
-function pcPack(head, pe) {
+function pcVersion(head, pe) {
   const pc = consoleOf("pc") || {};
   const word = (at) => new DataView(head.buffer).getUint32(at, true);
   const find = (bytes, from, to, back) => {
@@ -222,9 +222,9 @@ function pcPack(head, pe) {
   }
   const most = (counts) => [...counts].reduce((best, kv) => (kv[1] > best[1] ? kv : best))[0];
   let version;
-  if (!files.size) {  // the linker's version: 6.0, 7.10, 8.0, 14.16...
+  if (!files.size) {  // the linker's version: 6.0, 7.10, 8.0, 14.16... (4.x's is 3.0 to 4.2)
     const major = head[pe + 24 + 2], minor = head[pe + 24 + 3];
-    version = major === 6 ? "6.0" : major === 7 ? (minor >= 10 ? "7.1" : "7.0")
+    version = major === 3 ? "4.0" : major === 4 ? `4.${Math.min(Math.floor(minor / 10), 2)}` : major === 6 ? "6.0" : major === 7 ? (minor >= 10 ? "7.1" : "7.0")
       : `${major}.${major === 14 ? Math.floor(minor / 10) : 0}`;
   }
   else if ([...files.keys()].some((k) => linkers.has(+k.split(" ")[1])))
@@ -234,7 +234,10 @@ function pcPack(head, pe) {
     for (const [k, n] of files) byVersion.set(k.split(" ")[0], (byVersion.get(k.split(" ")[0]) || 0) + n);
     version = most(byVersion);
   }
-  const packs = pc.pack_by_version || {};
+  return version;
+}
+function pcPack(version) {
+  const packs = consoleOf("pc")?.pack_by_version || {};
   return packs[version] || packs[""] || "msvc";
 }
 const MB = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KiB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MiB`);
@@ -300,9 +303,11 @@ function identifyHead(head, file) {
   if (pe32 || pe64) {
     const imageBase = pe64 ? dv.getUint32(pe + 52, true) * 2 ** 32 + dv.getUint32(pe + 48, true)
       : dv.getUint32(pe + 52, true);
+    const version = pcVersion(head, pe), target = pe64 ? "x64" : "x86";
     return { ...base, platform: "win32", order: pe64 ? "64-bit Windows program (.exe)" : "Windows program (.exe)",
       entry: imageBase + dv.getUint32(pe + 40, true),
-      pack: pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(head, pe), target: pe64 ? "x64" : "x86" };
+      pack: pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(version), target,
+      own: !!consoleOf("pc")?.own_versions?.[target]?.includes(version) };  // (it builds with a copy of the user's own)
   }
   if (isXbe(head, dv)) return { ...base, platform: "xbox", order: "Xbox program (XBE)" };
   if (head.length >= 64 && text(0, 4) === "\x7fELF" && head[4] === 2 && head[5] === 1
@@ -449,6 +454,7 @@ function setupCompilers(info) {
   const p = info.platform, select = $("compilerPick"), note = $("compilerNote");
   const con = consoleOf(p) || { mode: "", compilers: [], packs: [], default_compiler: "" };
   $("compilerRow").hidden = false; note.hidden = true; $("mwConsent").hidden = true; $("mwAccept").checked = false;
+  select.onchange = null;
   $("allCompilers").hidden = true;
   // where the import recognises library code: the project covers the game's own code, or the whole program
   $("scopeRow").hidden = !con.sets_aside; $("scopePick").value = "game";
@@ -481,7 +487,12 @@ function setupCompilers(info) {
   note.textContent = con.import_error || con.import_note || (pack ? cwPack(pack).note : "This project uses its console's compiler. Install it in Compilers & tools before importing.");
   if (!pack || con.import_error) return;
   $("mwText").textContent = cwPack(pack).text;
-  $("mwConsent").hidden = !!(S.st?.toolchains || []).find((t) => t.id === pack && t.installed);
+  // a compiler of the user's own builds without the pack (the import asks for none: scratch.create), picked in the
+  // list or by the import itself (info.own)
+  const installed = (S.st?.toolchains || []).some((t) => t.id === pack && t.installed);
+  const askConsent = () => { $("mwConsent").hidden = installed || !!(select.value ? con.compilers.find((c) => c.id === select.value) : info)?.own; };
+  askConsent();
+  select.onchange = () => { askConsent(); updateAnalyse(); };
 }
 
 /* The compilers of a game's console this computer doesn't have (every PlayStation's for a disc not read yet: a CHD

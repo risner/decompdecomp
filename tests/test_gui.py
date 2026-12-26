@@ -412,6 +412,17 @@ def test_a_pc_game_dropped_before_the_page_loaded_is_offered_its_pack_and_32_bit
     assert not any(option.endswith("-x64") for option in drop["options"]), drop
 
 
+def test_a_pc_game_built_with_the_users_own_compiler_asks_for_no_pack(gui):
+    """A Visual C++ 2012 program with the user's own 2012 picked couldn't be started without the tick that installs
+    2005 to 2010, whose download then failed: the import needs no pack for a copy of the user's (#416), only the page
+    asked. [the pack's consent shows, the button is disabled] for each pick."""
+    said = gui["checks"]["ownCompiler"]
+    assert said["pack"] == "msvc2005"
+    assert said["own"] == said["ownAgain"] == [False, False]
+    assert said["first"] == said["pack_picked"] == said["auto"] == [True, True]  # (auto: no copy of its version)
+    assert said["auto_own"] == [False, False] and said["auto_own_then_pack"] == [True, True]
+
+
 def test_the_drop_zone_knows_the_visual_cpp_ids_the_import_knows():
     """home.js reads a dropped program's Rich header for the pack to offer (pcPack): its ids are scratch's."""
     from decompnet.consoles.pc import scratch

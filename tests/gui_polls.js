@@ -459,6 +459,33 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
       S.st = was;
     }
   })()`, ctx);
+  // the same game with a compiler picked in the list: only one that comes from a pack asks for the pack
+  checks.ownCompiler = await vm.runInContext(`(async () => {
+    const was = S.st, original = document.getElementById, oldPicked = picked;
+    const nodes = {};
+    document.getElementById = (id) => nodes[id] || (nodes[id] = { hidden: false, checked: false, innerHTML: "", textContent: "", value: "", insertAdjacentHTML() {} });
+    try {
+      const pc = SERVER_CONSOLES.find((c) => c.id === "pc");
+      const own = { id: "MSVC/own-17.0.50727", name: "your Visual C++ 2012 (17.0.50727.1)", target: "x86", own: true };
+      S.st = { consoles: [{ ...pc, compilers: [...pc.compilers, own] }], toolchains: [{ id: "msvc2005", license: "proprietary", installed: false }] };
+      const h = pcProgram([[0xd2, 50727, 30], [0xcc, 50727, 1]], [11, 0]);
+      await pickFile({ name: "game.exe", size: h.length, slice: () => ({ arrayBuffer: async () => h.buffer }) });
+      $("own").checked = true; updateAnalyse();
+      const said = () => [!$("mwConsent").hidden, $("analyse").disabled], out = { pack: packOf(picked.info), first: said() };
+      for (const [name, id] of [["own", own.id], ["pack_picked", "MSVC/10.0"], ["ownAgain", own.id], ["auto", ""]]) {
+        $("compilerPick").value = id; $("compilerPick").onchange?.();
+        out[name] = said();
+      }
+      // the user's copy is of the game's very version, which no pack has: the import picks it by itself
+      S.st.consoles[0].own_versions = { x86: ["11.0"], x64: [] };
+      await pickFile({ name: "game.exe", size: h.length, slice: () => ({ arrayBuffer: async () => h.buffer }) });
+      $("compilerPick").value = ""; $("compilerPick").onchange?.(); $("own").checked = true; updateAnalyse();
+      out.auto_own = said();
+      $("compilerPick").value = "MSVC/10.0"; $("compilerPick").onchange?.();
+      out.auto_own_then_pack = said();
+      return out;
+    } finally { document.getElementById = original; S.st = was; picked = oldPicked; }
+  })()`, ctx);
   checks.ps4Drop = await vm.runInContext(`(async () => {
     const was = S.st, original = document.getElementById, oldPicked = picked;
     const nodes = {};
